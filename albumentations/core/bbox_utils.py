@@ -1267,13 +1267,20 @@ def _filter_hbb_with_mask(
     clipped_widths = (clipped_bboxes[:, 2] - clipped_bboxes[:, 0]) * width
     clipped_heights = (clipped_bboxes[:, 3] - clipped_bboxes[:, 1]) * height
     clipped_areas = clipped_widths * clipped_heights
+    # Subtracting normalized floating-point edges can underestimate an exact pixel size.
+    # Scale the coordinate precision to each image axis, then propagate it through the area.
+    width_tolerance = height_tolerance = 0.0
+    if (min_area > 0 or min_width > 0 or min_height > 0) and bboxes.dtype.kind == "f":
+        coordinate_epsilon = float(np.finfo(bboxes.dtype).eps)
+        width_tolerance = coordinate_epsilon * width
+        height_tolerance = coordinate_epsilon * height
+
     # Clipping never grows a side or flips its sign, so a positive clipped area implies a positive original area.
     keep_mask = (
         (clipped_areas >= epsilon)
-        & (clipped_areas >= min_area - epsilon)
         & (clipped_areas >= min_visibility * original_areas)
-        & (clipped_widths >= min_width - epsilon)
-        & (clipped_heights >= min_height - epsilon)
+        & (clipped_widths >= max(-epsilon, min_width - max(epsilon, width_tolerance)))
+        & (clipped_heights >= max(-epsilon, min_height - max(epsilon, height_tolerance)))
     )
     if max_accept_ratio is not None:
         ratios = np.maximum(
@@ -1281,6 +1288,13 @@ def _filter_hbb_with_mask(
             clipped_heights / (clipped_widths + epsilon),
         )
         keep_mask &= ratios <= max_accept_ratio
+
+    if min_area > 0 and width_tolerance:
+        # The size arrays are local; reuse them after the exact visibility and aspect-ratio checks.
+        clipped_widths += width_tolerance
+        clipped_heights += height_tolerance
+        np.multiply(clipped_widths, clipped_heights, out=clipped_areas)
+    keep_mask &= clipped_areas >= min_area - epsilon
 
     if clip_after_transform and keep_mask.all():
         return clipped_bboxes, keep_mask

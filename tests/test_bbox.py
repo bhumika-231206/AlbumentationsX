@@ -1049,6 +1049,49 @@ def test_filter_bboxes_rejects_fully_clipped_box_with_zero_thresholds():
     np.testing.assert_array_equal(keep_mask, [False, True])
 
 
+@pytest.mark.parametrize("threshold", ["min_width", "min_height", "min_area"])
+@pytest.mark.parametrize("clip_after_transform", [True, False])
+@pytest.mark.parametrize("shape", [(640, 640), (480, 960)])
+def test_filter_bboxes_inclusive_size_thresholds(threshold, clip_after_transform, shape):
+    height, width = shape
+    bboxes = np.array(
+        [
+            [x, y, x + (size if threshold != "min_height" else 64), y + (size if threshold == "min_height" else 64)]
+            for x, y in [(0, 0), (0.6 * width, 0.6 * height)]
+            for size in [63.999, 64, 64.001]
+        ],
+        dtype=np.float64,
+    )
+    minimum = 4096 if threshold == "min_area" else 64
+    transform = A.Compose(
+        [A.NoOp(p=1)],
+        bbox_params=A.BboxParams(
+            coord_format="pascal_voc",
+            label_fields=["labels"],
+            clip_after_transform=clip_after_transform,
+            **{threshold: minimum},
+        ),
+    )
+
+    result = transform(image=np.zeros((*shape, 3), dtype=np.uint8), bboxes=bboxes, labels=list(range(6)))
+
+    assert result["labels"] == [1, 2, 4, 5]
+    np.testing.assert_allclose(result["bboxes"], bboxes[[1, 2, 4, 5]], rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("threshold", ["min_width", "min_height", "min_area"])
+def test_filter_bboxes_size_thresholds_preserve_float64_precision(threshold):
+    bboxes = np.array([[0.6, 0.6, 0.7, 0.7], [0.6, 0.6, 0.7, 0.7]], dtype=np.float64)
+    end_coord = 3 if threshold == "min_height" else 2
+    bboxes[1, end_coord] -= 1e-5 / 640
+    minimum = 4096 if threshold == "min_area" else 64
+
+    filtered, keep_mask = filter_bboxes_with_mask(bboxes, (640, 640), "hbb", **{threshold: minimum})
+
+    np.testing.assert_array_equal(keep_mask, [True, False])
+    np.testing.assert_array_equal(filtered, bboxes[:1])
+
+
 def test_filter_bboxes_noop():
     in_data = dict(
         image=np.ones((100, 100, 3)),
